@@ -1,0 +1,1352 @@
+---
+title: "Houston Eviction Diversion"
+author: "PKG"
+date: "2024-03-22"
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, include=FALSE}
+library(tidyverse)
+library(ggplot2)
+
+set.seed(1020)
+
+df <- read.csv("H:/Analyses/deidentified_data.csv")
+
+```
+
+```{r, include=FALSE}
+#we will compare based on the difference of means, medians, 25th and 75th percentile, and rank 
+#this time we'll create the permutation function to provide various statistics, so we don't have to write multiple functions
+#the main variations are in the vector created by the sapply and what item is compared
+#to the absolute value of the items in the vector
+
+#WHEN USING THIS FUNCTION: remember that all arguments EXCEPT the dataframe need to be strings
+
+permute <- function(base_df, outcome, group, stat) {
+#using the column names, we create a dataset to work on  
+  outcome <- base_df[grepl(paste0("^",outcome,"$"),colnames(base_df))]
+  group <- base_df[grepl(paste0("^",group,"$"),colnames(base_df))]
+  df <- data.frame(unlist(outcome), unlist(group))
+  names(df) <- c("outcome", "group")  
+#next, we generate a vector of comparisons
+permuted.stats <- sapply(c(1:1000), FUN=function(i) {
+  df$new.group <- sample(df$group)
+  #here we have a conditional, altering what statistic is compared between groups
+    if(stat == "mean") {
+      return(mean(df$outcome[df$new.group==1]) - mean(df$outcome[df$new.group==0]))
+    } else if(stat == "chisq") {
+      return(chisq.test(df$new.group, df$outcome)$statistic)    
+    } else if(stat == "median") {
+      return(median(df$outcome[df$new.group==1]) - median(df$outcome[df$new.group==0]))
+    } else if(stat == "25%") {
+      return(quantile(df$outcome[df$new.group==1], .25) - quantile(df$outcome[df$new.group==0], .25))
+    } else if(stat == "75%") {
+      return(quantile(df$outcome[df$new.group==1], .75) - quantile(df$outcome[df$new.group==0], .75))      
+    }
+  })
+  #now we use the permuted stats to calculate the p-value
+  #the sample stat needed differs by the statistical comparison
+  sample_stat <- if(stat=="mean") {
+    mean(df$outcome[df$group==1]) - mean(df$outcome[df$group==0])
+  } else if(stat=="chisq") {
+    chisq.test(df$group, df$outcome)$statistic
+  } else if(stat =="median") {
+    median(df$outcome[df$group == 1]) - median(df$outcome[df$group == 0])
+  } else if(stat=="25%") {
+    quantile(df$outcome[df$group==1], .25) - quantile(df$outcome[df$group==0], .25)
+  } else if(stat=="75%") {
+    quantile(df$outcome[df$group==1], .75) - quantile(df$outcome[df$group==0], .75)
+  }
+  pvalue <- sum(permuted.stats>=abs(sample_stat) | permuted.stats<= (-1)*abs(sample_stat),na.rm=TRUE)/length(permuted.stats)
+  #the output will be a list containing permuted.stats and the pvalue
+  output <- list("permuted.stats" = permuted.stats, "p" = round(pvalue,3))
+return(output)
+}
+
+#function to test if a grouping variable is significantly different from 50%
+#eg, test whether the ratio of control to treatment is truly 50%
+#only works for binary grouping variables
+single_permute <- function(base_df, group) {
+#using the column names, we create a dataset to work on  
+  group <- base_df[grepl(paste0("^",group,"$"),colnames(base_df))]
+  df <- data.frame(unlist(group))
+  names(df) <- c("group")  
+#next, we generate a vector of the same length as our grouping variable
+#group membership (ie being 1 or 0) is assigned at a 50-50 rate
+permuted.stats <- sapply(c(1:1000), FUN=function(i) {
+  v <- sample(c(0, 1), size = length(df$group), prob = c(.5,.5), replace = TRUE)
+  return(mean(v))
+  })
+  #now we use the permuted stats to calculate the p-value
+  #in this case, we test whether the deviation from chance, ie 50%, is significantly
+  #greater compared to the permuted samples
+  sample_stat <- mean(df$group)
+  obs_dev <- abs(sample_stat - 0.5)
+  pvalue <- mean(abs(permuted.stats - 0.5) >= obs_dev)
+  #the output will be a list containing permuted.stats and the pvalue
+  output <- list("permuted.stats" = permuted.stats, "p" = round(pvalue,3))
+return(output)
+}
+
+```
+
+# Timepoints
+
+Surveys were collected at 0, 6, and 12 weeks.
+
+```{r,echo=FALSE}
+df %>% dplyr::summarise(t1_count = sum(!is.na(monthly_income_t1)), t2_count = sum(!is.na(monthly_income_t2)), t3_count = sum(!is.na(monthly_income_t3))) %>% pivot_longer(cols = everything(), names_to = c("Timepoint", ".value"), names_sep = "_") %>% ggplot(aes(x = as.factor(Timepoint), y = count)) + geom_bar(stat = "identity", alpha=.75, color="black") + geom_text(aes(label=count), vjust=-.5) + labs(x = "Timepoint", y = "Number of Participants") + scale_x_discrete(limits = c("t1", "t2", "t3"), labels=c("Baseline", "6 Weeks", "12 Weeks"))
+```
+
+We can see that about half the sample was lost to followup after the baseline.
+
+# Descriptives
+
+Only Survey 0 is included for each participant in these baseline descriptives.
+
+## Condition
+
+```{r, echo=FALSE}
+df %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = Treatment, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black") + geom_text(aes(label=n), vjust=-.5) + labs(x = "System Presence", y = "Number of Participants") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+This chart shows the condition participants were randomly assigned to.
+
+## Seeking Legal Services
+
+```{r, echo=FALSE}
+df %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(condition, Treatment) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = condition, y = n, fill=as.factor(Treatment))) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Source of Legal Aid", y = "Number of Participants", fill="System Presence") + scale_fill_grey()
+```
+
+This chart shows where participants indicated they sought legal services. Multiple indicates that the participant listed more than one source. The majority of our participants did not seek legal services at all.
+
+## Age
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(age)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(age, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Age") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+
+```
+
+```{r,include=FALSE}
+perm <- permute(df[!is.na(df$age),], "age", "Treatment", "mean")$p
+```
+
+The mean age was similar across groups (P = `r perm`).
+
+## Gender
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(female)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(female, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Proportion Female") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+
+```
+
+```{r,include=FALSE}
+perm <- permute(df[!is.na(df$female),], "female", "Treatment", "mean")$p
+```
+
+This chart shows the proportion of each group that identified as female. Note that gender was missing for `r sum(is.na(df$female))` participants, leaving only `r sum(!is.na(df$female))` for comparison. Gender was considered missing when participants answered 'Prefer not to say.' The groups did not differ (P = `r perm`).
+
+## Race
+
+```{r, echo=FALSE}
+df %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(Black_prop = mean(race_clean=="Black"), Hispanic_prop = mean(race_clean=="Hispanic"), Other_prop = mean(race_clean=="Other"), Unstated_prop = mean(race_clean=="Unstated"), White_prop = mean(race_clean=="White")) %>% pivot_longer(cols=-c(Treatment), names_to = c("Race", ".value"), names_sep="_") %>% ggplot(aes(x = Treatment, y = prop, fill=Race)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "System Presence", y = "Proportion of Sample", fill="Race") + scale_x_discrete(limits = c("No Extra Information", "Extra Information")) + scale_fill_grey()
+
+```
+
+```{r,include=FALSE}
+#perm <- permute(df[!is.na(df$race_clean),], "race_clean", "Treatment", "chisq")$p
+```
+
+The "Hispanic" category includes both 'Hispanic' and 'Hispanic, Latino, or Spanish'. The "Other" category includes 'Asian', 'Middle Eastern or North African', 'American Indian or Alaska Native', 'Asian or Pacific Islander', and participants who answered multiple race options due to the very small numbers for these categories. The "Unstated" category indicates 'Prefer not to say'. Due to the small group sizes, comparison is not possible.
+
+# Baseline Comparisons
+
+In addition to the randomly assigned treatment, we also have participants' self-reports of what legal services they accessed. We have conducted comparisons for both variables. Because of the large number of categories for the latter, permutation analyses have been conducted only for the randomly assigned treatment.
+
+## By Treatment Condition
+
+### Monthly Income
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(monthly_income_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(monthly_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Monthly Income (Dollars)") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$monthly_income_t1),], "monthly_income_t1", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+### Ratio of Expenses to Income
+
+Mean
+
+```{r, echo=FALSE}
+df %>% filter(ratio_expenses_to_income_t1 <= 200, !is.na(ratio_expenses_to_income_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Monthly Expenses/Income") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm_mean <- permute(df[df$ratio_expenses_to_income_t1 <= 200 & !is.na(df$ratio_expenses_to_income_t1),], "ratio_expenses_to_income_t1", "Treatment", "mean")$p
+```
+
+Median
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t1 <= 200) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = median(ratio_expenses_to_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Median Monthly Expenses/Income") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm_med <- permute(df[!is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t1 <= 200,], "ratio_expenses_to_income_t1", "Treatment", "median")$p
+```
+
+Note that this analysis excludes participants who had zero monthly income; `r sum(df$monthly_income_t1==0)` participants fell into this category. Note also the presence of `r sum(df$ratio_expenses_to_income_t1 > 200, na.rm=TRUE)` extreme outliers with ratios of over 200; these were removed from the mean-based analysis. In both cases, their monthly incomes were single-digit amounts and may be data entry errors. The groups are not different for either the mean (P = `r perm_mean`) or the median (P = `r perm_med`). For the mean, both groups have ratios somewhat over 1, and for the median, both groups have ratios just under 1. Recall that a ratio over 1 indicates that expenses exceed income.
+
+### Living Situation
+
+Full Sample
+
+```{r, echo=FALSE}
+df %>% group_by(living_situation_reduced_t1) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = living_situation_reduced_t1, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(n,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Living Situation", y = "Number of Participants")
+```
+
+By Condition
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(living_situation_reduced_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarize(Insecure_prop = mean(living_situation_reduced_t1 == "Insecure"), Other_prop = mean(living_situation_reduced_t1 == "Other"), Own_prop = mean(living_situation_reduced_t1 == "Own"), Rent_prop = mean(living_situation_reduced_t1 =="Rent")) %>% pivot_longer(cols=-c(Treatment), names_to = c("Situation", ".value"), names_sep="_") %>% ggplot(aes(x = Treatment, y = prop, fill = Situation)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "System Presence", y = "Proportion of Participants", fill = "Living Situation") + scale_fill_grey() + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$living_situation_reduced_t1),], "living_situation_reduced_t1", "Treatment", "chisq")$p
+```
+
+Note that the 'own' category includes both dwellings owned by the participant and owned by someone else; the 'insecure' category includes those who were in temporary shelters, temporarily staying with someone else, or unsheltered. A plurality of the sample were renters. Group comparison was not possible because of the extremely small size of some categories.
+
+### Binary Living Situation
+
+Full Sample
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(rent_bin_t1)) %>% group_by(rent_bin_t1) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = as.factor(rent_bin_t1), y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Living Situation", y = "Number of Participants") + scale_x_discrete(limits = c("0","1"), labels=c("Not Renting", "Renting"))
+```
+
+By Condition
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(rent_bin_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% mutate(rent_bin_t1 = fct_recode(as.factor(rent_bin_t1), "Renting" = "1", "Not Renting" = "0")) %>% group_by(Treatment) %>% dplyr::summarize(n = mean(rent_bin_t1=="Renting")) %>% ggplot(aes(x = Treatment, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(n,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "System Presence", y = "Proportion of Participants Who Rent") + scale_fill_grey() + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$rent_bin_t1),], "rent_bin_t1", "Treatment", "mean")$p
+```
+
+The groups were not different (P = `r perm`), with the majority of both groups being renters.
+
+### Crowding
+
+Binary Crowding
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(crowding_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Proportion Experiencing Crowding") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_t1),], "crowding_t1", "Treatment", "mean")$p
+```
+
+Crowding is here defined as having more people other than the participant than rooms; we calculate it in this way to allow for romantic partners to share a room (i.e., if one other person lives with the participant and there is one room, this would not be considered crowding). Note that the highest response option for persons living with the participant was six or more. The groups did not differ in terms of likelihood of crowding (P = `r perm`).
+
+People/Rooms Ratio
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(crowding_ratio_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_ratio_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Ratio of People to Rooms") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1),], "crowding_ratio_t1", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`), with both having, on average, about the same number of rooms as people other than the participant.
+
+### Recent Moves
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(moves_bin_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(moves_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Proportion Movied in Past 6 Weeks") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$moves_bin_t1),], "moves_bin_t1", "Treatment", "mean")$p
+```
+
+The majority of our participants had not moved in the last six weeks, so we use a binary indicator here. The groups did not differ (P = `r perm`).
+
+### Maintenence Issues
+
+Binary
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_bin_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Proportion Experiencing Maintenance Issues") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_bin_t1", "Treatment", "mean")$p
+```
+
+This graph indicates whether participants were experiencing any maintenance issues in their place of residence. A majority were experiencing at least one issue. The groups significantly differed, with those who were randomly assigned to receive extra information being more likely to be experiencing maintenance issues (P = `r perm`).
+
+Total
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_total_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_total_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Maintenance Issues") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_total_t1),], "maintenance_total_t1", "Treatment", "mean")$p
+```
+
+This graph indicates the mean number of different maintenance issues participants were experiencing. Experiencing one to two maintenance issues was typical. The groups significantly differed, with those randomly assigned to receive extra information experiencing more maintenance issues (P = `r perm`).
+
+Specific Issues
+
+```{r,echo=FALSE}
+df %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% filter(!is.na(maintenance_bin_t1)) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t1, na.rm=TRUE), none_prop = mean(maintenance_none_t1, na.rm=TRUE), paint_prop = mean(maintenance_paint_t1, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t1, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t1, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t1, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Maintenance Issue", y = "Proportion With Issue", fill="System Presence") + scale_x_discrete(limits = c("holes", "paint", "vermin", "toilet", "leaks", "none"), labels = c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_holes <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_holes_t1", "Treatment", "mean")$p
+perm_none <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_none_t1", "Treatment", "mean")$p
+perm_paint <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_paint_t1", "Treatment", "mean")$p
+perm_vermin <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_vermin_t1", "Treatment", "mean")$p
+perm_toilet <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_toilet_t1", "Treatment", "mean")$p
+perm_leaks <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_leaks_t1", "Treatment", "mean")$p
+```
+
+This graphs shows the proportion of the two groups that had each issue. Note that since a participant could list multiple issues, the bars do not sum to 1. The groups did not significantly differ in likelihood of any one issue (P holes/cracks = `r perm_holes`, P peeling paint/plaster = `r perm_paint`, P signs of rodents/insects = `r perm_vermin`, P toilet not working = `r perm_toilet`, P water leaks = `r perm_leaks`, P no listed issues = `r perm_none`).
+
+### Satisfaction
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(satisfaction_t1)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(satisfaction_t1, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Satisfaction (1 - 10)") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$satisfaction_t1)], "satisfaction_t1", "Treatment", "mean")$p
+```
+
+This graph shows mean participant ratings of satisfaction with quality and safety in their place of residence on a scale of 1 to 10 (with 10 being the highest satisfaction). The groups did not differ (P = `r perm`).
+
+### HMIS Contact
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(pre_contact), !is.na(post_new_contact), !is.na(post_ongoing_contact)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_prop = mean(pre_contact, na.rm=TRUE), postn_prop = mean(post_new_contact, na.rm=TRUE), posto_prop = mean(post_ongoing_contact, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "HMIS Contact", y = "Proportion of Sample", fill="System Presence") + scale_x_discrete(limits = c("pre", "postn", "posto"), labels=c("Pre-Enrollment", "New Post-Enrollment", "Ongoing Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_new <- permute(df[!is.na(df$pre_contact),], "pre_contact", "Treatment", "mean")$p
+perm_postn <- permute(df[!is.na(df$post_new_contact),], "post_new_contact", "Treatment", "mean")$p
+perm_posto <- permute(df[!is.na(df$post_ongoing_contact),], "post_ongoing_contact", "Treatment", "mean")$p
+```
+
+This chart shows the proportion of the sample that had had HMIS contact at different timepoints, based on the start and end dates of the HMIS projects they were involved with. Pre-Enrollment indicates a project beginning prior to the baseline survey; New Post-Enrollment indicates a project beginning after the baseline survey; and Ongoing Post-Enrollment indicates a project that began prior to enrollment and then continued after enrollment. The vast majority of the sample had no contact with the HMIS at all, and there were no group different (P pre-enrollment = `r perm_new`, P new post-enrollment = `r perm_postn`, P ongoing post-enrollment = `r perm_posto`).
+
+### Homelessness (HMIS)
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(homeless_pre), !is.na(homeless_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_prop = mean(homeless_pre, na.rm=TRUE), post_prop = mean(homeless_post, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Homeless Status", y = "Proportion of Sample", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_new <- permute(df[!is.na(df$homeless_pre),], "homeless_pre", "Treatment", "mean")$p
+perm_post <- permute(df[!is.na(df$homeless_post),], "homeless_post", "Treatment", "mean")$p
+```
+
+This chart shows the proportion of the sample that were homeless before and after the baseline survey, based on HMIS data. Whenever an individual had contact with HMIS, their prior living situation and planned destination were recorded. If either of these indicated that the person was homeless (e.g., they were living temporarily with friends, they were living in a place not suitable for habitation), we considered them homeless at that time. Here we indicate only pre and post enrollment, not new vs ongoing as we did for HMIS contact in general, since we cannot be certain that someone who was homeless when entering an HMIS program post-enrollment was newly homeless, as opposed to simply not having contacted HMIS until then. Very few individuals had any HMIS contact, so the vast majority of the sample has no HMIS indication of homelessness. There were no group differences (P pre-enrollment = `r perm_new`, P post-enrollment = `r perm_post`).
+
+### Changes of Address
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(pre_addresses), !is.na(post_addresses)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_m = mean(pre_addresses, na.rm=TRUE), post_m = mean(post_addresses, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Mean Number of Addresses", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_pre <- permute(df[!is.na(df$pre_addresses),], "pre_addresses", "Treatment", "mean")$p
+perm_post <- permute(df[!is.na(df$post_addresses),], "post_addresses", "Treatment", "mean")$p
+```
+
+This chart shows the number of distinct addresses associated with participants both before and after enrollment. Note that participants who did not appear in the address data or who had no data on the dates of their associated addresses are considered here to have zero address changes. Almost no participants had post-enrollment address changes, perhaps because the address data only extends into Spring 2024 and study enrollment began in 2023, leaving very little time to observe such changes. For pre-enrollment address changes we see a significant difference, with the no extra information group experiencing more changes (P = `r perm_pre`). There were no differences at post-enrollment (P = `r perm_post`).
+
+### Eviction Cases Filed
+
+Mean
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_filed_pre), !is.na(cases_filed_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_m = mean(cases_filed_pre, na.rm=TRUE), post_m = mean(cases_filed_post, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Mean Cases Filed", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+Percent
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_filed_pre), !is.na(cases_filed_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_m = mean(cases_filed_pre > 0, na.rm=TRUE), post_m = mean(cases_filed_post > 0, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Percent Cases Filed", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_pre <- df %>% filter(!is.na(cases_filed_pre)) %>% mutate(cases_filed_pre_bin = cases_filed_pre > 0) %>% permute(.,"cases_filed_pre_bin", "Treatment", "mean")
+perm_post <- df %>% filter(!is.na(cases_filed_post)) %>% mutate(cases_filed_post_bin = cases_filed_post > 0) %>% permute(.,"cases_filed_post_bin", "Treatment", "mean")
+```
+
+Only `r sum(df$cases_filed_pre > 0 | df$cases_filed_post > 0)` participants had an eviction case filed at any point. The majority of cases were filed before enrollment, but this is likely because most participants enrolled in the last two years, and thus there has not been sufficient time for many new cases to be opened. There were no group differences (P pre-enrollment = `r perm_pre$p`, P post-enrollment = `r perm_post$p`).
+
+### Eviction Cases Disposed
+
+Mean
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_disp_pre), !is.na(cases_disp_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_m = mean(cases_disp_pre, na.rm=TRUE), post_m = mean(cases_disp_post, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Mean Cases Disposed", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+Percent
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_disp_pre), !is.na(cases_disp_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(pre_m = mean(cases_disp_pre > 0, na.rm=TRUE), post_m = mean(cases_disp_post > 0, na.rm=TRUE)) %>% pivot_longer(cols=-c(Treatment), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Percent Cases Disposed", fill="System Presence") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_pre <- df %>% filter(!is.na(cases_disp_pre)) %>% mutate(cases_disp_pre_bin = cases_disp_pre > 0) %>% permute(.,"cases_disp_pre_bin", "Treatment", "mean")
+perm_post <- df %>% filter(!is.na(cases_disp_post)) %>% mutate(cases_disp_post_bin = cases_disp_post > 0) %>% permute(.,"cases_disp_post_bin", "Treatment", "mean")
+```
+
+Out of `r sum(df$cases_filed_pre) + sum(df$cases_filed_post)` cases filed, `r sum(df$cases_disp_pre) + sum(df$cases_disp_post)` were disposed at any point. The majority of dispositions occurred pre-enrollment. There were no differences in number of disposed cases pre-enrollment (P = `r perm_pre$p`), but at post-enrollment, the Extra Information group were significantly more likely to have a case disposed (P = `r perm_post$p`). But given the very small number of cases disposed, we cannot draw any conclusions from this. Overall, the percentages are similar to the percentage who had cases filed, since the majority of cases in our data were in fact disposed.
+
+### Active Cases At Enrollment
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_active_pre)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(cases_active_pre, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Active Cases At Enrollment") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$cases_active_pre),], "cases_active_pre", "Treatment", "mean")$p
+```
+
+At enrollment, `r sum(df$cases_active_pre)` cases were active. We display the means here, but obviously we cannot conclude anything from these data. However, there were no significant differences (P = `r perm`).
+
+### Cases Filed Before Enrollment And Disposed Post Enrollment
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(cases_filed_pre_disp_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(cases_filed_pre_disp_post, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Cases Filed Before/Disposed After Enrollment") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$cases_filed_pre_disp_post),], "cases_filed_pre_disp_post", "Treatment", "mean")$p
+```
+
+`r sum(df$cases_filed_pre_disp_post)` case was filed before enrollment and disposed after enrollment. There was no significant difference (P = `r perm`), but obviously we do not draw any conclusion from this tiny amount.
+
+### Percent Decided In Favor of Defendant
+
+These analyses include only participants who had at least one eviction case filed.
+
+A case was considered to be decided in favor of the defendant in these situations: it was dismissed for want of prosecution; it was dismissed by the plaintiff; it was brought to trial and the judgment was in favor of the defendant; or an appeal was filed and the judgement was in favor of the defendant. A case was considered to be decided in favor of the plaintiff in these situations: there was a default judgment; the case was brought to trial and decided in favor of the plaintiff; or the case was appealed and decided in favor of the plaintiff. Any other disposition was not considered to be in favor of either (as indicated in the court records by "All Other Dispositions (OCA)").
+
+Percent Decided In Favor Pre-Enrollment
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(percent_in_favor_pre)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(percent_in_favor_pre, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Percent Decided In Favor Pre-Enrollment") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$percent_in_favor_pre),], "percent_in_favor_pre", "Treatment", "mean")$p
+```
+
+`r sum(df$cases_disp_pre)` cases were disposed pre-enrollment. `r sum(!is.na(df$percent_in_favor_pre))` participants had at least one case disposed pre-enrollment and are included in this analysis. The groups did not significantly differ (P = `r perm`).
+
+Percent Decided In Favor Post-Enrollment
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(percent_in_favor_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(percent_in_favor_post, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Percent Decided In Favor Post-Enrollment") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$percent_in_favor_post),], "percent_in_favor_post", "Treatment", "mean")$p
+```
+
+`r sum(df$cases_disp_post)` cases were disposed post-enrollment. `r sum(!is.na(df$percent_in_favor_post))` participants had at least one case disposed post-enrollment and are included in this analysis. One such case was decided in favor of the defendant. The groups did not significantly differ (P = `r perm`).
+
+Percent Decided In Favor Where Filed Pre-Enrollment and Disposed Post-Enrollment
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(percent_in_favor_filed_pre_disp_post)) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(percent_in_favor_filed_pre_disp_post, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System Presence", y = "Mean Percent Decided In Favor\nWhere Filed Pre-Enrollment and Disposed Post-Enrollment") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$percent_in_favor_filed_pre_disp_post),], "percent_in_favor_filed_pre_disp_post", "Treatment", "mean")$p
+```
+
+`r sum(df$cases_filed_pre_disp_post)` case was filed pre-enrollment and disposed pre-enrollment. `r sum(df$cases_filed_pre_disp_post>0)` participant had at least one case disposed post-enrollment and is included in this analysis. Comparison cannot be performed since the No Extra Information group has no participants to include.
+
+## By Legal Services Sought
+
+### Monthly Income
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(monthly_income_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(monthly_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Mean Monthly Income (Dollars)")
+```
+
+The mean monthly income of the full sample was `r round(mean(df$monthly_income_t1, na.rm=TRUE),2)`. Some groups are very small, so group means may not be reliable. However, we can see clear differences among the sources of legal aid. Notably, those who went to Legal Aid, used self-help materials, or did not seek legal services had notably lower monthly incomes.
+
+### Ratio of Expenses to Income
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t1 <= 200) %>% group_by(condition) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Mean Monthly Expenses/Income")
+```
+
+Note that this analysis includes participants who had zero monthly income; `r sum(df$monthly_income_t1==0, na.rm=TRUE)` participants fell into this category. Participants with a ratio of more than 200 are excluded as outliers; `r sum(df$ratio_expenses_to_income_t1 > 200, na.rm=TRUE)` such participants were excluded.
+
+### Living Situation
+
+Full Sample
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(living_situation_reduced_t1)) %>% group_by(living_situation_reduced_t1) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = living_situation_reduced_t1, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Living Situation", y = "Number of Participants")
+```
+
+By Condition
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(living_situation_reduced_t1)) %>% group_by(condition, living_situation_reduced_t1) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = condition, y = n, fill = living_situation_reduced_t1)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Source of Legal Aid", y = "Number of Participants", fill = "Living Situation") + scale_fill_grey()
+```
+
+Note that the 'own' category includes both dwellings owned by the participant and owned by someone else; the 'insecure' category includes those who were in temporary shelters, temporarily staying with someone else, or unsheltered. A plurality of the sample were renters.
+
+### Crowding
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(crowding_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(crowding_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Proportion Experiencing Crowding")
+```
+
+Crowding is here defined as having more people other than the participant than rooms; we calculate it in this way to allow for romantic partners to share a room (i.e., if one other person lives with the participant and there is one room, this would not be considered crowding). Crowding was common among our sample, being seen most often in the group that used self-help materials.
+
+### Recent Moves
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(moves_bin_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(moves_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Proportion Movied in past 6 Weeks")
+```
+
+The majority of our participants had not moved in the last six weeks, so we use a binary indicator here. We can see that moves are not divided evenly among the sources of legal help.
+
+### Maintenence Issues
+
+Binary
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_bin_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(maintenance_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Proportion Experiencing Maintenance Issues")
+```
+
+This graph indicates whether participants were experiencing any maintenance issues in their place of residence. A majority were experiencing at least one issue.
+
+Total
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_total_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(maintenance_total_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Mean Maintenance Issues")
+```
+
+This graph indicates the mean number of different maintenance issues participants were experiencing. Experienncing one to three maintenance issues was typical.
+
+### Satisfaction
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(satisfaction_t1)) %>% group_by(condition) %>% dplyr::summarise(m = mean(satisfaction_t1, na.rm=TRUE)) %>% ggplot(aes(x = condition, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Source of Legal Aid", y = "Mean Satisfaction (1 - 10)")
+```
+
+This graph shows mean participant ratings of satisfaction with quality and safety in their place of residence on a scale of 1 to 10 (with 10 being the highest satisfaction). Satisfaction does not appear to be evenly distributed among the sources of legal aid.
+
+# Examination of Attrition
+
+We see a high amount of attrition, with about two thirds of the sample dropping out after the baseline survey. We will compare those who have only the baseline to those who completed additional surveys to see if the groups are equivalent. All variables are from the baseline survey.
+
+## Condition
+
+```{r, echo=FALSE}
+df %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(t1_only_rev,Treatment) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = t1_only_rev, y = n, fill=Treatment)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Attrition Status", y = "Number of Participants", fill="System Presence") + scale_x_discrete(limits = c(0,1), labels=c("Baseline Only","Additional Surveys")) + scale_fill_grey()
+```
+
+```{r,include=FALSE}
+perm <- permute(df, "Treatment", "t1_only_rev", "mean")$p
+```
+
+This chart shows the condition participants were randomly assigned to. There was no difference based on attrition (P = `r perm`)
+
+## Seeking Legal Services
+
+```{r, echo=FALSE}
+df %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(condition, t1_only_rev) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = condition, y = n, fill=as.factor(t1_only_rev))) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Source of Legal Aid", y = "Number of Participants", fill="Attrition Status") + scale_fill_grey()
+```
+
+This chart shows where participants indicated they sought legal services. Multiple indicates that the participant listed more than one source. The majority of our participants did not seek legal services at all. Due to small group sizes no statistical comparison has been performed, but it appears that the distribution of legal service seeking was similar across attrition status.
+
+## Age
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(age)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(age, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Age") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+
+```
+
+```{r,include=FALSE}
+perm <- permute(df[!is.na(df$age),], "age", "t1_only_rev", "mean")$p
+```
+
+The mean age was similar across groups (P = `r perm`).
+
+## Gender
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(female)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(female, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Proportion Female") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+
+```
+
+```{r,include=FALSE}
+perm <- permute(df[!is.na(df$female),], "female", "t1_only_rev", "mean")$p
+```
+
+This chart shows the proportion of each group that identified as female. Note that gender was missing for `r sum(is.na(df$female))` participants, leaving only `r sum(!is.na(df$female))` for comparison. Thus, although the groups are significantly different (P = `r perm`), this may not be a trustworthy result.
+
+## Race
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(race_clean)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(Black_prop = mean(race_clean=="Black"), Hispanic_prop = mean(race_clean=="Hispanic"), Other_prop = mean(race_clean=="Other"), Unstated_prop = mean(race_clean=="Unstated"), White_prop = mean(race_clean=="White")) %>% pivot_longer(cols=-c(t1_only_rev), names_to = c("Race", ".value"), names_sep="_") %>% ggplot(aes(x = t1_only_rev, y = prop, fill=Race)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Attrition Status", y = "Proportion of Sample", fill="Race") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys")) + scale_fill_grey()
+
+```
+
+```{r,include=FALSE}
+#perm <- permute(df, "race_clean", "t1_only_rev", "chisq")$p
+```
+
+The "Hispanic" category includes both 'Hispanic' and 'Hispanic, Latino, or Spanish'. The "Other" category includes 'American Indian or Alaska Native' and 'Asian or Pacific Islander' due to the very small numbers for these categories. The Unstated category indicates 'Prefer not to say'. A group comparison was not performed due to very small categories.
+
+## Monthly Income
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(monthly_income_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(monthly_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Monthly Income (Dollars)") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$monthly_income_t1),], "monthly_income_t1", "t1_only_rev", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+## Ratio of Expenses to Income
+
+Mean
+
+```{r, echo=FALSE}
+df %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Monthly Expenses/Income") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm_mean <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1),], "ratio_expenses_to_income_t1", "t1_only_rev", "mean")$p
+```
+
+Median
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(ratio_expenses_to_income_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = median(ratio_expenses_to_income_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Monthly Expenses/Income") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm_med <- permute(df[!is.na(df$ratio_expenses_to_income_t1),], "ratio_expenses_to_income_t1", "Treatment", "median")$p
+```
+
+Note that this analysis excludes participants who had zero monthly income; `r sum(df$monthly_income_t1==0, na.rm=TRUE)` participants fell into this category. Note also the presence of two extreme outliers with ratios of over 200; these were removed from the mean-based analysis. In both cases, their monthly incomes were single-digit amounts and may be data entry errors. The groups are not different for either the mean (P = `r perm_mean`) or the median (P = `r perm_med`).
+
+## Living Situation
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(living_situation_reduced_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarize(Insecure_prop = mean(living_situation_reduced_t1=="Insecure"), Other_prop = mean(living_situation_reduced_t1=="Other"), Own_prop = mean(living_situation_reduced_t1=="Own"), Rent_prop = mean(living_situation_reduced_t1=="Rent")) %>% pivot_longer(cols=-c(t1_only_rev), names_to = c("Situation", ".value"), names_sep="_") %>% ggplot(aes(x = t1_only_rev, y = prop, fill = Situation)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Attrition Status", y = "Proportion of Participants", fill = "Living Situation") + scale_fill_grey() + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$living_situation_reduced_t1),], "living_situation_reduced_t1", "t1_only_rev", "chisq")$p
+```
+
+Note that the 'own' category includes both dwellings owned by the participant and owned by someone else; the 'insecure' category includes those who were in temporary shelters, temporarily staying with someone else, or unsheltered. A plurality of the sample were renters. The groups did not differ (P = `r perm`).
+
+## Binary Living Situation
+
+```{r, echo=FALSE}
+df %>% filter(!is.na(rent_bin_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% mutate(rent_bin_t1 = fct_recode(as.factor(rent_bin_t1), "Renting" = "1", "Not Renting" = "0")) %>% group_by(t1_only_rev) %>% dplyr::summarize(n = mean(rent_bin_t1=="Renting")) %>% ggplot(aes(x = t1_only_rev, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(n,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Attrition Status", y = "Proportion of Participants Renting") + scale_fill_grey() + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$rent_bin_t1),], "rent_bin_t1", "t1_only_rev", "mean")$p
+```
+
+The groups were not different (P = `r perm`), with the majority of both groups being renters.
+
+## Crowding
+
+Binary Crowding
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(crowding_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(crowding_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Proportion Experiencing Crowding") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_t1),], "crowding_t1", "t1_only_rev", "mean")$p
+```
+
+Crowding is here defined as having more people other than the participant than rooms; we calculate it in this way to allow for romantic partners to share a room (i.e., if one other person lives with the participant and there is one room, this would not be considered crowding). The groups did not differ in terms of likelihood of crowding (P = `r perm`).
+
+People/Rooms Ratio
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(crowding_ratio_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(crowding_ratio_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Ratio of People to Rooms") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1),], "crowding_ratio_t1", "t1_only_rev", "mean")$p
+```
+
+The groups did not differ (P = `r perm`), with both having, on average, about the same number of rooms as people.
+
+## Recent Moves
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(moves_bin_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(moves_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Proportion Moved in Past 6 Weeks") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$moves_bin_t1),], "moves_bin_t1", "t1_only_rev", "mean")$p
+```
+
+The majority of our participants had not moved in the last six weeks, so we use a binary indicator here. The groups did not differ (P = `r perm`).
+
+## Maintenence Issues
+
+Binary
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_bin_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(maintenance_bin_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Proportion Experiencing Maintenance Issues") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_bin_t1", "t1_only_rev", "mean")$p
+```
+
+This graph indicates whether participants were experiencing any maintenance issues in their place of residence. A majority were experiencing at least one issue. The groups do not differ (P = `r perm`).
+
+Total
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_total_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(maintenance_total_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Maintenance Issues") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_total_t1),], "maintenance_total_t1", "t1_only_rev", "mean")$p
+```
+
+This graph indicates the mean number of different maintenance issues participants were experiencing. Experiencing one to two maintenance issues was typical. The groups did not differ (P = `r perm`).
+
+Specific Issues
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(maintenance_bin_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% filter(!is.na(maintenance_bin_t1)) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t1, na.rm=TRUE), none_prop = mean(maintenance_none_t1, na.rm=TRUE), paint_prop = mean(maintenance_paint_t1, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t1, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t1, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t1, na.rm=TRUE)) %>% pivot_longer(cols=-c(t1_only_rev), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=t1_only_rev)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Maintenance Issue", y = "Proportion With Issue", fill="Attrition Status") + scale_x_discrete(limits = c("holes", "paint", "vermin", "toilet", "leaks", "none"), labels = c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_holes <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_holes_t1", "t1_only_rev", "mean")$p
+perm_none <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_none_t1", "t1_only_rev", "mean")$p
+perm_paint <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_paint_t1", "t1_only_rev", "mean")$p
+perm_vermin <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_vermin_t1", "t1_only_rev", "mean")$p
+perm_toilet <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_toilet_t1", "t1_only_rev", "mean")$p
+perm_leaks <- permute(df[!is.na(df$maintenance_bin_t1),], "maintenance_leaks_t1", "t1_only_rev", "mean")$p
+```
+
+This graphs shows the proportion of the two groups that had each issue. Note that since a participant could list multiple issues, the bars do not sum to 1. The groups did not significantly differ in likelihood of any one issue (P holes/cracks = `r perm_holes`, P peeling paint/plaster = `r perm_paint`, P signs of rodents/insects = `r perm_vermin`, P toilet not working = `r perm_toilet`, P water leaks = `r perm_leaks`, P no listed issues = `r perm_none`).
+
+## Satisfaction
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(satisfaction_t1)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(m = mean(satisfaction_t1, na.rm=TRUE)) %>% ggplot(aes(x = t1_only_rev, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "Attrition Status", y = "Mean Satisfaction (1 - 10)") + scale_x_discrete(limits = c("Baseline Only", "Additional Surveys"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$satisfaction_t1),], "satisfaction_t1", "t1_only_rev", "mean")$p
+```
+
+This graph shows mean participant ratings of satisfaction with quality and safety in their place of residence on a scale of 1 to 10 (with 10 being the highest satisfaction). The groups did not differ (P = `r perm`).
+
+## HMIS Contact
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(pre_contact), !is.na(post_new_contact), !is.na(post_ongoing_contact)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(pre_prop = mean(pre_contact, na.rm=TRUE), postn_prop = mean(post_new_contact, na.rm=TRUE), posto_prop = mean(post_ongoing_contact, na.rm=TRUE)) %>% pivot_longer(cols=-c(t1_only_rev), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=t1_only_rev)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "HMIS Contact", y = "Proportion of Sample", fill="Attrition Status") + scale_x_discrete(limits = c("pre", "postn", "posto"), labels=c("Pre-Enrollment", "New Post-Enrollment", "Ongoing Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_new <- permute(df[!is.na(df$pre_contact),], "pre_contact", "t1_only_rev", "mean")$p
+perm_postn <- permute(df[!is.na(df$post_new_contact),], "post_new_contact", "t1_only_rev", "mean")$p
+perm_posto <- permute(df[!is.na(df$post_ongoing_contact),], "post_ongoing_contact", "t1_only_rev", "mean")$p
+```
+
+This chart shows the proportion of the sample that had had HMIS contact at different timepoints, based on the start and end dates of the HMIS projects they were involved with. Pre-Enrollment indicates a project beginning prior to the baseline survey; New Post-Enrollment indicates a project beginning after the baseline survey; and Ongoing Post-Enrollment indicates a project that began prior to enrollment and then continued after enrollment. The vast majority of the sample had no contact with the HMIS at all, and there were no group different (P pre-enrollment = `r perm_new`, P new post-enrollment = `r perm_postn`, P ongoing post-enrollment = `r perm_posto`).
+
+## Homelessness (HMIS)
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(homeless_pre), !is.na(homeless_post)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(pre_prop = mean(homeless_pre, na.rm=TRUE), post_prop = mean(homeless_post, na.rm=TRUE)) %>% pivot_longer(cols=-c(t1_only_rev), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = prop, fill=t1_only_rev)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Homeless Status", y = "Proportion of Sample", fill="Attrition Status") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_new <- permute(df[!is.na(df$homeless_pre),], "homeless_pre", "t1_only_rev", "mean")$p
+perm_post <- permute(df[!is.na(df$homeless_post),], "homeless_post", "t1_only_rev", "mean")$p
+```
+
+This chart shows the proportion of the sample that were homeless before and after the baseline survey, based on HMIS data. Whenever an individual had contact with HMIS, their prior living situation and planned destination were recorded. If either of these indicated that the person was homeless (e.g., they were living temporarily with friends, they were living in a place not suitable for habitation), we considered them homeless at that time. Here we indicate only pre and post enrollment, not new vs ongoing as we did for HMIS contact in general, since we cannot be certain that someone who was homeless when entering an HMIS program post-enrollment was newly homeless, as opposed to simply not having contacted HMIS until then. Very few individuals had any HMIS contact, so the vast majority of the sample has no HMIS indication of homelessness. There were no group differences (P pre-enrollment = `r perm_new`, P post-enrollment = `r perm_post`).
+
+## Changes of Address
+
+```{r,echo=FALSE}
+df %>% filter(!is.na(pre_addresses), !is.na(post_addresses)) %>% mutate(t1_only_rev = fct_recode(as.factor(t1_only_rev), "Baseline Only" = "0", "Additional Surveys" = "1")) %>% group_by(t1_only_rev) %>% dplyr::summarise(pre_m = mean(pre_addresses, na.rm=TRUE), post_m = mean(post_addresses, na.rm=TRUE)) %>% pivot_longer(cols=-c(t1_only_rev), names_to=c("type", ".value"), names_sep="_") %>% ggplot(aes(x = type, y = m, fill=t1_only_rev)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x = "Time Period", y = "Mean Number of Addresses", fill="Attrition Status") + scale_x_discrete(limits = c("pre", "post"), labels=c("Pre-Enrollment", "Post-Enrollment")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_pre <- permute(df[!is.na(df$pre_addresses),], "pre_addresses", "t1_only_rev", "mean")$p
+perm_post <- permute(df[!is.na(df$post_addresses),], "post_addresses", "t1_only_rev", "mean")$p
+```
+
+This chart shows the number of distinct addresses associated with participants both before and after enrollment. Note that participants who did not appear in the address data or who had no data on the dates of their associated addresses are considered here to have zero address changes. Almost no participants had post-enrollment address changes, perhaps because the address data only extends into Spring 2024 and study enrollment began in 2023, leaving very little time to observe such changes. For pre-enrollment address changes we see a significant difference, with the no extra information group experiencing an average of about 1.6 more changes (P = `r perm_pre`). There were no differences at post-enrollment (P = `r perm_post`).
+
+# Longitudinal Analyses
+
+For each variable of interest, we compare changes across treatment condition. Only participants who responded to all three surveys are included in these analyses. For each variable, we compare three differences: t2-t1, t3-t2, and t3-t1. A graph of the means at each timepoint is also included.
+
+## Condition
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarize(n = length(STID)) %>% ggplot(aes(x = Treatment, y = n)) + geom_bar(stat = "identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=n), vjust=-.5, position=position_dodge(width=1)) + labs(x = "System Presence", y = "Number of Participants") + scale_x_discrete(limits = c("Extra Information", "No Extra Information")) + scale_fill_grey()
+```
+
+```{r,include=FALSE}
+perm <- single_permute(df[df$num_timepoints==3,], "Treatment")$p
+```
+
+This chart shows the condition participants were randomly assigned to. There was no difference between the groups (P = `r perm`).
+
+## Monthly Income
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(monthly_income_t1,na.rm=TRUE), t2_m = mean(monthly_income_t2,na.rm=TRUE), t3_m = mean(monthly_income_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Monthly Income (Dollars)", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(monthly_income_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Income (Dollars)") + scale_x_discrete(limits = c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$monthly_income_t1t2_diff) & df$num_timepoints==3,], "monthly_income_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(monthly_income_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Income (Dollars)") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$monthly_income_t1t3_diff) & df$num_timepoints==3,], "monthly_income_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(monthly_income_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Income (Dollars)") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$monthly_income_t2t3_diff) & df$num_timepoints==3,], "monthly_income_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+## Ratio of Expenses to Income
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(ratio_expenses_to_income_t1,na.rm=TRUE), t2_m = mean(ratio_expenses_to_income_t2,na.rm=TRUE), t3_m = mean(ratio_expenses_to_income_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Ratio of Expenses To Income", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Expenses to Income Ratio") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups do not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Expenses to Income Ratio") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups do not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(ratio_expenses_to_income_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Expenses to Income Ratio)") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups significantly differ (P = `r perm`). Between the 6 and 12 week surveys, the Extra Information group saw an increase in ratio. Recall that the ratio is calculated as expenses/income; thus, the Extra Information group had either an increase in expenses, a decrease in income, or both.
+
+Medians
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = median(ratio_expenses_to_income_t1,na.rm=TRUE), t2_m = median(ratio_expenses_to_income_t2,na.rm=TRUE), t3_m = median(ratio_expenses_to_income_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Median Ratio of Expenses To Income", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = median(ratio_expenses_to_income_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Median Change In Monthly Expenses to Income Ratio") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t1t2_diff", "Treatment", "median")$p
+```
+
+The groups do not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = median(ratio_expenses_to_income_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Median Change In Monthly Expenses to Income Ratio") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t1t3_diff", "Treatment", "median")$p
+```
+
+The groups do not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(ratio_expenses_to_income_t1 < 200, !is.na(ratio_expenses_to_income_t1), ratio_expenses_to_income_t2 < 200, !is.na(ratio_expenses_to_income_t2), ratio_expenses_to_income_t3 < 200, !is.na(ratio_expenses_to_income_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = median(ratio_expenses_to_income_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Monthly Income (Dollars)") + scale_x_discrete(limits = c("No Extra Information", "Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[df$ratio_expenses_to_income_t1 < 200 & !is.na(df$ratio_expenses_to_income_t1) & df$ratio_expenses_to_income_t2 < 200 & !is.na(df$ratio_expenses_to_income_t2) & df$ratio_expenses_to_income_t3 < 200 & !is.na(df$ratio_expenses_to_income_t3) & df$num_timepoints==3,], "ratio_expenses_to_income_t2t3_diff", "Treatment", "median")$p
+```
+
+The groups do not differ (P = `r perm`).
+
+## Binary Living Situation
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(rent_bin_t1,na.rm=TRUE), t2_m = mean(rent_bin_t2,na.rm=TRUE), t3_m = mean(rent_bin_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Proportion Renting", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(rent_bin_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Renting") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$rent_bin_t1t2_diff) & df$num_timepoints==3,], "rent_bin_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(rent_bin_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Renting") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$rent_bin_t1t3_diff) & df$num_timepoints==3,], "rent_bin_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(rent_bin_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Renting") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$rent_bin_t2t3_diff) & df$num_timepoints==3,], "rent_bin_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+## Crowding
+
+Binary Crowding
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(crowding_t1,na.rm=TRUE), t2_m = mean(crowding_t2,na.rm=TRUE), t3_m = mean(crowding_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Proportion Crowded", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Crowded") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1t2_diff) & df$num_timepoints==3,], "crowding_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Crowded") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1t3_diff) & df$num_timepoints==3,], "crowding_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Crowded") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t2t3_diff) & df$num_timepoints==3,], "crowding_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+People/Rooms Ratio
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(crowding_ratio_t1,na.rm=TRUE), t2_m = mean(crowding_ratio_t2,na.rm=TRUE), t3_m = mean(crowding_ratio_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean People/Rooms Ratio", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_ratio_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In People/Rooms Ratio") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1t2_diff) & df$num_timepoints==3,], "crowding_ratio_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_ratio_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In People/Rooms Ratio") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t1t3_diff) & df$num_timepoints==3,], "crowding_ratio_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(crowding_ratio_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In People/Rooms Ratio") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$crowding_ratio_t2t3_diff) & df$num_timepoints==3,], "crowding_ratio_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+## Recent Moves
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(moves_bin_t1,na.rm=TRUE), t2_m = mean(moves_bin_t2,na.rm=TRUE), t3_m = mean(moves_bin_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Proportion Moved In Last 6 Weeks", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(moves_bin_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Proportion Moved In Last 6 Weeks") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$moves_bin_t1t2_diff) & df$num_timepoints==3,], "moves_bin_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(moves_bin_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Proportion Moved In Last 6 Weeks") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$moves_bin_t1t3_diff) & df$num_timepoints==3,], "moves_bin_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(moves_bin_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Proportion Moved In Last 6 Weeks") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$moves_bin_t2t3_diff) & df$num_timepoints==3,], "moves_bin_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+## Maintenence Issues
+
+Binary
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(maintenance_bin_t1,na.rm=TRUE), t2_m = mean(maintenance_bin_t2,na.rm=TRUE), t3_m = mean(maintenance_bin_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Proportion Experiencing Maintenance Issues", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_bin_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Experiencing Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_bin_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_bin_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Experiencing Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_bin_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_bin_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Proportion Experiencing Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_bin_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+Total
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(maintenance_total_t1,na.rm=TRUE), t2_m = mean(maintenance_total_t2,na.rm=TRUE), t3_m = mean(maintenance_total_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Maintenance Issues", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_total_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_total_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_total_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_total_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(maintenance_total_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Maintenance Issues") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_total_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+Specific Issues
+
+Means T1
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t1, na.rm=TRUE), none_prop = mean(maintenance_none_t1, na.rm=TRUE), paint_prop = mean(maintenance_paint_t1, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t1, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t1, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t1, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+Means T2
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t2, na.rm=TRUE), none_prop = mean(maintenance_none_t2, na.rm=TRUE), paint_prop = mean(maintenance_paint_t2, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t2, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t2, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t2, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+Means T3
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t3, na.rm=TRUE), none_prop = mean(maintenance_none_t3, na.rm=TRUE), paint_prop = mean(maintenance_paint_t3, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t3, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t3, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t3, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t1t2_diff, na.rm=TRUE), none_prop = mean(maintenance_none_t1t2_diff, na.rm=TRUE), paint_prop = mean(maintenance_paint_t1t2_diff, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t1t2_diff, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t1t2_diff, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t1t2_diff, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Change In Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_holes <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_holes_t1t2_diff", "Treatment", "mean")$p
+perm_none <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_none_t1t2_diff", "Treatment", "mean")$p
+perm_paint <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_paint_t1t2_diff", "Treatment", "mean")$p
+perm_vermin <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_vermin_t1t2_diff", "Treatment", "mean")$p
+perm_toilet <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_toilet_t1t2_diff", "Treatment", "mean")$p
+perm_leaks <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_leaks_t1t2_diff", "Treatment", "mean")$p
+```
+
+This graphs shows the mean change in proportion of the two groups that had each issue. Note that since a participant could list multiple issues, the bars do not sum to 1. The groups did not significantly differ in likelihood of any one issue (P holes/cracks = `r perm_holes`, P peeling paint/plaster = `r perm_paint`, P signs of rodents/insects = `r perm_vermin`, P toilet not working = `r perm_toilet`, P water leaks = `r perm_leaks`, P no listed issues = `r perm_none`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t1t3_diff, na.rm=TRUE), none_prop = mean(maintenance_none_t1t3_diff, na.rm=TRUE), paint_prop = mean(maintenance_paint_t1t3_diff, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t1t3_diff, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t1t3_diff, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t1t3_diff, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Change In Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_holes <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_holes_t1t3_diff", "Treatment", "mean")$p
+perm_none <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_none_t1t3_diff", "Treatment", "mean")$p
+perm_paint <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_paint_t1t3_diff", "Treatment", "mean")$p
+perm_vermin <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_vermin_t1t3_diff", "Treatment", "mean")$p
+perm_toilet <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_toilet_t1t3_diff", "Treatment", "mean")$p
+perm_leaks <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_leaks_t1t3_diff", "Treatment", "mean")$p
+```
+
+This graphs shows the mean change in proportion of the two groups that had each issue. Note that since a participant could list multiple issues, the bars do not sum to 1. The groups did not significantly differ in likelihood of any one issue (P holes/cracks = `r perm_holes`, P peeling paint/plaster = `r perm_paint`, P signs of rodents/insects = `r perm_vermin`, P toilet not working = `r perm_toilet`, P water leaks = `r perm_leaks`, P no listed issues = `r perm_none`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% filter(!is.na(maintenance_bin_t1), !is.na(maintenance_bin_t2), !is.na(maintenance_bin_t3)) %>% group_by(Treatment) %>% dplyr::summarise(holes_prop = mean(maintenance_holes_t2t3_diff, na.rm=TRUE), none_prop = mean(maintenance_none_t2t3_diff, na.rm=TRUE), paint_prop = mean(maintenance_paint_t2t3_diff, na.rm=TRUE), vermin_prop = mean(maintenance_vermin_t2t3_diff, na.rm=TRUE), toilet_prop = mean(maintenance_toilet_t2t3_diff, na.rm=TRUE), leaks_prop = mean(maintenance_leaks_t2t3_diff, na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("issue", ".value"), names_sep="_") %>% ggplot(aes(x=issue, y=prop, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(prop,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Maintenance Issue", y="Mean Change In Proportion Experiencing Issue", fill="System Presence") + scale_x_discrete(limits=c("holes","paint","vermin", "toilet", "leaks", "none"), labels=c("Holes/Cracks", "Peeling Paint\n/Plaster", "Signs of\nRodents/Insects", "Toilet Not\nWorking", "Water Leaks", "None of\nthe Above")) + scale_fill_grey()
+```
+
+```{r, include=FALSE}
+perm_holes <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_holes_t2t3_diff", "Treatment", "mean")$p
+perm_none <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_none_t2t3_diff", "Treatment", "mean")$p
+perm_paint <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_paint_t2t3_diff", "Treatment", "mean")$p
+perm_vermin <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_vermin_t2t3_diff", "Treatment", "mean")$p
+perm_toilet <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_toilet_t2t3_diff", "Treatment", "mean")$p
+perm_leaks <- permute(df[!is.na(df$maintenance_bin_t1) & !is.na(df$maintenance_bin_t2) & !is.na(df$maintenance_bin_t3) & df$num_timepoints==3,], "maintenance_leaks_t2t3_diff", "Treatment", "mean")$p
+```
+
+This graphs shows the mean change in proportion of the two groups that had each issue. Note that since a participant could list multiple issues, the bars do not sum to 1. The groups did not significantly differ in likelihood of any one issue (P holes/cracks = `r perm_holes`, P peeling paint/plaster = `r perm_paint`, P signs of rodents/insects = `r perm_vermin`, P toilet not working = `r perm_toilet`, P water leaks = `r perm_leaks`, P no listed issues = `r perm_none`).
+
+## Satisfaction
+
+Means
+
+```{r,echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(t1_m = mean(satisfaction_t1,na.rm=TRUE), t2_m = mean(satisfaction_t2,na.rm=TRUE), t3_m = mean(satisfaction_t3,na.rm=TRUE)) %>% pivot_longer(cols=-c("Treatment"), names_to=c("time",".value"), names_sep="_") %>% ggplot(aes(x=time, y=m, fill=Treatment)) + geom_bar(stat="identity", alpha=.75, color="black", position="dodge") + geom_text(aes(label=round(m,2)), vjust=-.5, position=position_dodge(width=1)) + labs(x="Timepoint", y="Mean Satisfaction (1-10)", fill="System Presence") + scale_x_discrete(limits=c("t1","t2","t3"), labels=c("Week 0", "Week 6", "Week 12")) + scale_fill_grey()
+```
+
+T1T2
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(satisfaction_t1t2_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Satisfaction") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$satisfaction_t1t2_diff) & df$num_timepoints==3,], "satisfaction_t1t2_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T1T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(satisfaction_t1t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Satisfaction") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$satisfaction_t1t3_diff) & df$num_timepoints==3,], "satisfaction_t1t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
+
+T2T3
+
+```{r, echo=FALSE}
+df %>% filter(num_timepoints==3) %>% mutate(Treatment = fct_recode(as.factor(Treatment), "Extra Information" = "1", "No Extra Information" = "0")) %>% group_by(Treatment) %>% dplyr::summarise(m = mean(satisfaction_t2t3_diff, na.rm=TRUE)) %>% ggplot(aes(x = Treatment, y = m)) + geom_bar(stat="identity", alpha=.75, color="black") + geom_text(aes(label=round(m,2)), vjust=-.5) + labs(x = "System", y = "Mean Change In Satisfaction") + scale_x_discrete(limits=c("Extra Information", "No Extra Information"))
+```
+
+```{r, include=FALSE}
+perm <- permute(df[!is.na(df$satisfaction_t2t3_diff) & df$num_timepoints==3,], "satisfaction_t2t3_diff", "Treatment", "mean")$p
+```
+
+The groups did not differ (P = `r perm`).
